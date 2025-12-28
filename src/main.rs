@@ -12,8 +12,6 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use base64::engine::general_purpose::STANDARD as BASE64;
-use base64::Engine as _;
 use loro::{ExportMode, LoroDoc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -76,7 +74,7 @@ struct AppState {
 #[derive(Clone)]
 struct Room {
     doc: Arc<Mutex<LoroDoc>>,
-    tx: broadcast::Sender<String>,
+    tx: broadcast::Sender<Vec<u8>>,
 }
 
 struct InnerState {
@@ -351,53 +349,36 @@ async fn handle_ws(state: AppState, mut socket: WebSocket, raw_path: String) {
         let doc = doc.lock().await;
         doc.export(ExportMode::Snapshot).unwrap_or_default()
     };
-    let snapshot_b64 = BASE64.encode(snapshot);
-    let _ = socket
-        .send(Message::Text(
-            serde_json::to_string(&WsServerMessage::Snapshot {
-                data: &snapshot_b64,
-            })
-            .unwrap_or_default(),
-        ))
-        .await;
+    let snapshot_msg = rmp_serde::to_vec_named(&WsMessage { r#type: "snapshot".into(), data: snapshot }).unwrap_or_default();
+    let _ = socket.send(Message::Binary(snapshot_msg.into())).await;
 
     loop {
         tokio::select! {
             msg = socket.recv() => {
                 let Some(Ok(msg)) = msg else { break };
-                if let Message::Text(raw) = msg {
-                    let Ok(msg) = serde_json::from_str::<WsClientMessage>(&raw) else { continue };
-                    let WsClientMessage::Update { data } = msg else { continue };
-                    let Ok(bytes) = BASE64.decode(data) else { continue; };
+                if let Message::Binary(raw) = msg {
+                    let Ok(msg) = rmp_serde::from_slice::<WsMessage>(&raw) else { continue };
+                    if msg.r#type != "update" { continue; }
                     {
                         let doc = doc.lock().await;
-                        if doc.import(&bytes).is_err() { continue; }
+                        if doc.import(&msg.data).is_err() { continue; }
                     }
-                    let _ = room.tx.send(raw);
+                    let _ = room.tx.send(raw.to_vec());
                 }
             }
             recv = room_rx.recv() => {
                 let Ok(msg) = recv else { continue };
-                if socket.send(Message::Text(msg)).await.is_err() { break; }
+                if socket.send(Message::Binary(msg.into())).await.is_err() { break; }
             }
         }
     }
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(tag = "type")]
-enum WsClientMessage {
-    #[serde(rename = "update")]
-    Update { data: String },
-    #[serde(other)]
-    Unknown,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(tag = "type")]
-enum WsServerMessage<'a> {
-    #[serde(rename = "snapshot")]
-    Snapshot { data: &'a str },
+#[derive(Debug, Serialize, Deserialize)]
+struct WsMessage {
+    r#type: String,
+    #[serde(with = "serde_bytes")]
+    data: Vec<u8>,
 }
 
 #[tokio::main]

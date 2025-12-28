@@ -1,24 +1,14 @@
 import { LoroDoc } from "loro-crdt";
-
-import { base64ToBytes, bytesToBase64 } from "./base64";
+import { decode, encode } from "@msgpack/msgpack";
 
 export type CollabWsMessage =
-  | { type: "snapshot"; data: string }
-  | { type: "update"; data: string };
+  | { type: "snapshot"; data: Uint8Array }
+  | { type: "update"; data: Uint8Array };
 
 function isCollabWsMessage(obj: unknown): obj is CollabWsMessage {
   if (!obj || typeof obj !== "object") return false;
   const { type, data } = obj as Record<string, unknown>;
-  return (type === "snapshot" || type === "update") && typeof data === "string";
-}
-
-export function parseCollabWsMessage(raw: string): CollabWsMessage | null {
-  try {
-    const obj = JSON.parse(raw);
-    return isCollabWsMessage(obj) ? obj : null;
-  } catch {
-    return null;
-  }
+  return (type === "snapshot" || type === "update") && data instanceof Uint8Array;
 }
 
 export type CollabWsClient = {
@@ -32,6 +22,8 @@ export function attachCollabWs(
   doc: LoroDoc,
   options: { timeoutMs?: number; onReady?: () => void } = {},
 ): CollabWsClient {
+  ws.binaryType = "arraybuffer";
+
   let resolveReady: (() => void) | null = null;
   let rejectReady: ((err: Error) => void) | null = null;
   const ready = new Promise<void>((resolve, reject) => {
@@ -46,13 +38,13 @@ export function attachCollabWs(
 
   let isReady = false;
   const onMessage = (ev: MessageEvent) => {
-    if (typeof ev.data !== "string") return;
-    const msg = parseCollabWsMessage(ev.data);
-    if (!msg) return;
+    if (!(ev.data instanceof ArrayBuffer)) return;
+    const obj = decode(new Uint8Array(ev.data));
+    if (!isCollabWsMessage(obj)) return;
 
-    doc.import(base64ToBytes(msg.data));
+    doc.import(obj.data);
 
-    if (msg.type === "snapshot" && !isReady) {
+    if (obj.type === "snapshot" && !isReady) {
       isReady = true;
       clearTimeout(timer);
       options.onReady?.();
@@ -78,8 +70,7 @@ export function attachCollabWs(
       ws.removeEventListener("error", onError);
     },
     sendUpdate: (bytes) => {
-      ws.send(JSON.stringify({ type: "update", data: bytesToBase64(bytes) }));
+      ws.send(encode({ type: "update", data: bytes }));
     },
   };
 }
-

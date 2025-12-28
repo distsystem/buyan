@@ -1,5 +1,6 @@
 {
   "files": [
+    "collab.json",
     "collab/README.md",
     "public/app.tsx"
   ]
