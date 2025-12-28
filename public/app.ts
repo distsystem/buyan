@@ -14,6 +14,11 @@ type EditorSession = {
   dispose: () => void;
 };
 
+type RepoTreeNode = {
+  dirs: Map<string, RepoTreeNode>;
+  files: string[];
+};
+
 const repoFilterInput = document.querySelector<HTMLInputElement>("#repoFilter")!;
 const repoListEl = document.querySelector<HTMLDivElement>("#repoList")!;
 const collabListEl = document.querySelector<HTMLDivElement>("#collabList")!;
@@ -38,6 +43,7 @@ let activeKey: string | null = null;
 let sessionToken = 0;
 let headerMode: "repo" | "collab" | null = null;
 let headerPath: string | null = null;
+const repoDirOpen = new Map<string, boolean>();
 
 function setStatus(text: string) {
   statusTextEl.textContent = text;
@@ -77,14 +83,26 @@ function isActiveSession(token: number): boolean {
   return token === sessionToken;
 }
 
-function createItem(key: string, label: string, badge: string, onClick: () => void): HTMLDivElement {
+function createItem(
+  key: string,
+  label: string,
+  badge: string,
+  onClick: () => void,
+  options: { indentLevel?: number; title?: string } = {},
+): HTMLDivElement {
   const el = document.createElement("div");
   el.className = "item";
   el.dataset.key = key;
+  if (options.indentLevel != null) {
+    el.style.paddingLeft = `${10 + options.indentLevel * 14}px`;
+  }
 
   const name = document.createElement("div");
   name.className = "itemName mono";
   name.textContent = label;
+  if (options.title) {
+    name.title = options.title;
+  }
 
   const b = document.createElement("div");
   b.className = "badge";
@@ -95,6 +113,89 @@ function createItem(key: string, label: string, badge: string, onClick: () => vo
   return el;
 }
 
+function buildRepoTree(paths: string[]): RepoTreeNode {
+  const root: RepoTreeNode = { dirs: new Map(), files: [] };
+  for (const p of paths) {
+    const parts = p.split("/");
+    let node = root;
+    for (let i = 0; i < parts.length; i += 1) {
+      const part = parts[i];
+      if (!part) {
+        continue;
+      }
+      const isLeaf = i === parts.length - 1;
+      if (isLeaf) {
+        node.files.push(p);
+        break;
+      }
+      let next = node.dirs.get(part);
+      if (!next) {
+        next = { dirs: new Map(), files: [] };
+        node.dirs.set(part, next);
+      }
+      node = next;
+    }
+  }
+  return root;
+}
+
+function isRepoDirOpen(dirPath: string, filterActive: boolean): boolean {
+  if (repoDirOpen.has(dirPath)) {
+    return repoDirOpen.get(dirPath) ?? false;
+  }
+  return filterActive;
+}
+
+function renderRepoTree(
+  node: RepoTreeNode,
+  dirPath: string,
+  indentLevel: number,
+  collabSet: Set<string>,
+  filterActive: boolean,
+) {
+  const dirNames = [...node.dirs.keys()].sort((a, b) => a.localeCompare(b));
+  for (const name of dirNames) {
+    const child = node.dirs.get(name);
+    if (!child) {
+      continue;
+    }
+    const childPath = dirPath ? `${dirPath}/${name}` : name;
+    const isOpen = isRepoDirOpen(childPath, filterActive);
+    repoListEl.append(
+      createItem(
+        childPath,
+        `${isOpen ? "▾" : "▸"} ${name}`,
+        "dir",
+        () => {
+          repoDirOpen.set(childPath, !isOpen);
+          renderLists();
+        },
+        { indentLevel: indentLevel },
+      ),
+    );
+    if (isOpen) {
+      renderRepoTree(child, childPath, indentLevel + 1, collabSet, filterActive);
+    }
+  }
+
+  const files = [...node.files].sort((a, b) => a.localeCompare(b));
+  for (const filePath of files) {
+    const baseName = filePath.split("/").pop() || filePath;
+    const isCollab = collabSet.has(filePath);
+    repoListEl.append(
+      createItem(
+        filePath,
+        baseName,
+        isCollab ? "rw" : "ro",
+        () => {
+          void (isCollab ? openCollabFile(filePath) : openRepoFile(filePath));
+        },
+        { indentLevel: indentLevel, title: filePath },
+      ),
+    );
+  }
+}
+
 function renderLists() {
   const q = repoFilterInput.value.trim().toLowerCase();
   repoListEl.innerHTML = "";
@@ -102,15 +203,9 @@ function renderLists() {
 
   const collabSet = new Set(collabFiles);
   const filteredRepo = q ? repoFiles.filter((p) => p.toLowerCase().includes(q)) : repoFiles;
-  for (const p of filteredRepo.slice(0, 500)) {
-    const key = p;
-    const isCollab = collabSet.has(p);
-    repoListEl.append(
-      createItem(key, p, isCollab ? "rw" : "ro", () => {
-        void (isCollab ? openCollabFile(p) : openRepoFile(p));
-      }),
-    );
-  }
+  const repoTreePaths = filteredRepo.slice(0, 5_000);
+  const tree = buildRepoTree(repoTreePaths);
+  renderRepoTree(tree, "", 0, collabSet, Boolean(q));
 
   for (const p of collabFiles) {
     const key = p;
