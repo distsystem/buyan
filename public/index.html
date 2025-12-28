@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="zh-Hans">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Buyan</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: #0b0f14;
+        --panel: #111827;
+        --muted: #9ca3af;
+        --text: #e5e7eb;
+        --border: #243044;
+        --accent: #60a5fa;
+      }
+      @media (prefers-color-scheme: light) {
+        :root {
+          --bg: #f6f7fb;
+          --panel: #ffffff;
+          --muted: #6b7280;
+          --text: #111827;
+          --border: #e5e7eb;
+          --accent: #2563eb;
+        }
+      }
+      html,
+      body {
+        height: 100%;
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font: 14px/1.4 system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial;
+      }
+      .app {
+        height: 100%;
+        display: grid;
+        grid-template-columns: 320px 1fr;
+      }
+      .sidebar {
+        border-right: 1px solid var(--border);
+        padding: 12px;
+        overflow: auto;
+      }
+      .main {
+        display: grid;
+        grid-template-rows: auto 1fr auto;
+        min-width: 0;
+      }
+      .toolbar {
+        padding: 10px 12px;
+        border-bottom: 1px solid var(--border);
+        display: flex;
+        gap: 8px;
+        align-items: center;
+      }
+      .toolbar input {
+        width: 100%;
+        padding: 8px 10px;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background: var(--panel);
+        color: var(--text);
+        outline: none;
+      }
+      .section {
+        margin: 12px 0 18px;
+      }
+      .section h3 {
+        margin: 0 0 8px;
+        font-size: 12px;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: var(--muted);
+      }
+      .list {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      .item {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 8px 10px;
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        background: var(--panel);
+        cursor: pointer;
+        user-select: none;
+      }
+      .item:hover {
+        border-color: color-mix(in srgb, var(--border) 60%, var(--accent));
+      }
+      .item.active {
+        border-color: var(--accent);
+      }
+      .badge {
+        font-size: 11px;
+        color: var(--muted);
+        border: 1px solid var(--border);
+        padding: 1px 6px;
+        border-radius: 999px;
+      }
+      .editor {
+        min-width: 0;
+        min-height: 0;
+      }
+      .status {
+        border-top: 1px solid var(--border);
+        padding: 10px 12px;
+        color: var(--muted);
+        display: flex;
+        gap: 8px;
+        align-items: center;
+      }
+      .row {
+        display: flex;
+        gap: 8px;
+        align-items: center;
+      }
+      button {
+        padding: 8px 10px;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background: var(--panel);
+        color: var(--text);
+        cursor: pointer;
+      }
+      button:hover {
+        border-color: color-mix(in srgb, var(--border) 60%, var(--accent));
+      }
+      .mono {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono",
+          "Courier New", monospace;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="app">
+      <aside class="sidebar">
+        <div class="section">
+          <h3>Repo Files</h3>
+          <div class="row">
+            <input id="repoFilter" placeholder="过滤 / 搜索…" />
+          </div>
+          <div id="repoList" class="list" style="margin-top: 10px"></div>
+        </div>
+
+        <div class="section">
+          <h3>Collab Files</h3>
+          <div class="row">
+            <input id="newCollabName" placeholder="例如: note.md" />
+            <button id="createCollab">创建</button>
+          </div>
+          <div id="collabList" class="list" style="margin-top: 10px"></div>
+          <div style="margin-top: 10px; color: var(--muted); font-size: 12px">
+            只允许 <span class="mono">collab/</span> 前缀
+          </div>
+        </div>
+      </aside>
+
+      <main class="main">
+        <div class="toolbar">
+          <div id="currentFile" class="mono" style="flex: 1; overflow: hidden; text-overflow: ellipsis"></div>
+          <div id="currentMode" class="badge"></div>
+        </div>
+        <div id="editor" class="editor"></div>
+        <div class="status">
+          <div id="statusText">准备就绪</div>
+        </div>
+      </main>
+    </div>
+
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

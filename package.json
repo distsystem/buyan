@@ -1,0 +1,26 @@
+{
+  "name": "buyan",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:client": "esbuild public/app.ts --bundle --format=esm --sourcemap --outfile=public/app.js --loader:.wasm=binary",
+    "build": "pnpm build:client",
+    "start": "pnpm build:client && tsx server.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@codemirror/state": "^6.5.3",
+    "@codemirror/view": "^6.39.7",
+    "codemirror": "^6.0.2",
+    "loro-codemirror": "^0.3.3",
+    "loro-crdt": "^1.10.3",
+    "ws": "^8.18.3"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "@types/ws": "^8.5.13",
+    "esbuild": "^0.25.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2"
+  }
+}

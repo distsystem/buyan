@@ -1,0 +1,11 @@
+node_modules/
+public/app.js
+public/app.js.map
+public/*.wasm
+public/*.wasm.map
+public/*.data
+public/*.data.map
+public/*.bin
+public/*.bin.map
+.DS_Store
+*.log
