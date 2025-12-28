@@ -4,6 +4,9 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import { LoroDoc } from "loro-crdt";
 
+import { attachCollabWs } from "../shared/collabWs";
+import { fetchJson, postJson } from "../shared/http";
+
 function pickPort(): number {
   return Math.floor(20_000 + Math.random() * 20_000);
 }
@@ -22,15 +25,6 @@ async function run(cmd: string, args: string[], env: NodeJS.ProcessEnv): Promise
   });
 }
 
-async function fetchJson(url: string, init?: RequestInit): Promise<unknown> {
-  const res = await fetch(url, init);
-  const text = await res.text();
-  if (!res.ok) {
-    throw new Error(`${res.status} ${text}`);
-  }
-  return text ? JSON.parse(text) : null;
-}
-
 async function waitUntilReady(baseUrl: string): Promise<void> {
   const deadline = Date.now() + 5_000;
   while (Date.now() < deadline) {
@@ -47,38 +41,23 @@ async function waitUntilReady(baseUrl: string): Promise<void> {
 type WsClient = {
   ws: WebSocket;
   doc: LoroDoc;
+  collab: { ready: Promise<void>; dispose: () => void; sendUpdate: (bytes: Uint8Array) => void };
 };
 
 async function connectWs(wsUrl: string): Promise<WsClient> {
-  return new Promise((resolve, reject) => {
-    const ws = new WebSocket(wsUrl);
-    const doc = new LoroDoc();
-    doc.setPeerId(Math.floor(Math.random() * Number.MAX_SAFE_INTEGER));
+  const ws = new WebSocket(wsUrl);
+  const doc = new LoroDoc();
+  doc.setPeerId(Math.floor(Math.random() * Number.MAX_SAFE_INTEGER));
 
-    const timer = setTimeout(() => reject(new Error("ws: timeout waiting for snapshot")), 2_000);
-
-    ws.addEventListener("error", () => {
-      clearTimeout(timer);
-      reject(new Error("ws: error"));
-    });
-
-    ws.addEventListener("message", (ev) => {
-      if (typeof ev.data !== "string") {
-        return;
-      }
-      const raw = ev.data;
-      const msg = JSON.parse(raw) as { type: string; data?: string };
-      if (msg.type === "snapshot" && msg.data) {
-        doc.import(Buffer.from(msg.data, "base64"));
-        clearTimeout(timer);
-        resolve({ ws, doc });
-        return;
-      }
-      if (msg.type === "update" && msg.data) {
-        doc.import(Buffer.from(msg.data, "base64"));
-      }
-    });
-  });
+  const collab = attachCollabWs(ws, doc, { timeoutMs: 2_000 });
+  try {
+    await collab.ready;
+  } catch (err) {
+    collab.dispose();
+    ws.close();
+    throw err;
+  }
+  return { ws, doc, collab };
 }
 
 async function main() {
@@ -125,11 +104,7 @@ async function main() {
     }
 
     const collabPath = `collab/smoke-${Date.now()}.md`;
-    await fetchJson(`${baseUrl}/api/collab/create`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ path: collabPath }),
-    });
+    await postJson<unknown>(`${baseUrl}/api/collab/create`, { path: collabPath });
 
     const wsUrl = `ws://localhost:${port}/ws?path=${encodeURIComponent(collabPath)}`;
     const a = await connectWs(wsUrl);
@@ -139,7 +114,7 @@ async function main() {
     a.doc.getText("codemirror").update("hello from smoke");
     a.doc.commit();
     const updateBytes = a.doc.export({ mode: "update", from: vv });
-    a.ws.send(JSON.stringify({ type: "update", data: Buffer.from(updateBytes).toString("base64") }));
+    a.collab.sendUpdate(updateBytes);
 
     await sleep(500);
     const textB = b.doc.getText("codemirror").toString();
@@ -147,6 +122,8 @@ async function main() {
       throw new Error(`ws sync mismatch: ${JSON.stringify(textB)}`);
     }
 
+    a.collab.dispose();
+    b.collab.dispose();
     a.ws.close();
     b.ws.close();
   } finally {

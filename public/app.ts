@@ -1,8 +1,12 @@
+import { markdown } from "@codemirror/lang-markdown";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { basicSetup } from "codemirror";
 import { LoroExtensions } from "loro-codemirror";
 import { LoroDoc } from "loro-crdt";
+
+import { attachCollabWs } from "../shared/collabWs";
+import { fetchJson, fetchText, postJson } from "../shared/http";
 
 type ApiListResponse = { files: string[] };
 
@@ -19,20 +23,36 @@ const editorEl = document.querySelector<HTMLDivElement>("#editor")!;
 const currentFileEl = document.querySelector<HTMLDivElement>("#currentFile")!;
 const currentModeEl = document.querySelector<HTMLDivElement>("#currentMode")!;
 const statusTextEl = document.querySelector<HTMLDivElement>("#statusText")!;
+const toolbarEl = document.querySelector<HTMLDivElement>(".toolbar")!;
+
+const markAsCollabBtn = document.createElement("button");
+markAsCollabBtn.type = "button";
+markAsCollabBtn.textContent = "标记为协作";
+markAsCollabBtn.hidden = true;
+toolbarEl.append(markAsCollabBtn);
 
 let repoFiles: string[] = [];
 let collabFiles: string[] = [];
 let currentSession: EditorSession | null = null;
 let activeKey: string | null = null;
 let sessionToken = 0;
+let headerMode: "repo" | "collab" | null = null;
+let headerPath: string | null = null;
 
 function setStatus(text: string) {
   statusTextEl.textContent = text;
 }
 
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
 function setHeader(file: string, mode: string) {
   currentFileEl.textContent = file;
   currentModeEl.textContent = mode;
+  headerPath = file;
+  headerMode = mode.startsWith("repo") ? "repo" : mode.startsWith("collab") ? "collab" : null;
+  markAsCollabBtn.hidden = headerMode !== "repo";
 }
 
 function setActive(key: string | null) {
@@ -57,55 +77,13 @@ function isActiveSession(token: number): boolean {
   return token === sessionToken;
 }
 
-async function apiGetJson<T>(pathname: string): Promise<T> {
-  const res = await fetch(pathname, { headers: { accept: "application/json" } });
-  if (!res.ok) {
-    const text = await res.text();
-    throw new Error(text || `HTTP ${res.status}`);
-  }
-  return (await res.json()) as T;
-}
-
-async function apiPostJson<T>(pathname: string, body: unknown): Promise<T> {
-  const res = await fetch(pathname, {
-    method: "POST",
-    headers: { "content-type": "application/json", accept: "application/json" },
-    body: JSON.stringify(body),
-  });
-  if (!res.ok) {
-    const text = await res.text();
-    throw new Error(text || `HTTP ${res.status}`);
-  }
-  return (await res.json()) as T;
-}
-
-function base64ToBytes(b64: string): Uint8Array {
-  const raw = atob(b64);
-  const bytes = new Uint8Array(raw.length);
-  for (let i = 0; i < raw.length; i += 1) {
-    bytes[i] = raw.charCodeAt(i);
-  }
-  return bytes;
-}
-
-function bytesToBase64(bytes: Uint8Array): string {
-  let s = "";
-  for (let i = 0; i < bytes.length; i += 1) {
-    s += String.fromCharCode(bytes[i]);
-  }
-  return btoa(s);
-}
-
 function createItem(key: string, label: string, badge: string, onClick: () => void): HTMLDivElement {
   const el = document.createElement("div");
   el.className = "item";
   el.dataset.key = key;
 
   const name = document.createElement("div");
-  name.className = "mono";
-  name.style.flex = "1";
-  name.style.overflow = "hidden";
-  name.style.textOverflow = "ellipsis";
+  name.className = "itemName mono";
   name.textContent = label;
 
   const b = document.createElement("div");
@@ -122,18 +100,20 @@ function renderLists() {
   repoListEl.innerHTML = "";
   collabListEl.innerHTML = "";
 
+  const collabSet = new Set(collabFiles);
   const filteredRepo = q ? repoFiles.filter((p) => p.toLowerCase().includes(q)) : repoFiles;
   for (const p of filteredRepo.slice(0, 500)) {
-    const key = `repo:${p}`;
+    const key = p;
+    const isCollab = collabSet.has(p);
     repoListEl.append(
-      createItem(key, p, "ro", () => {
-        void openRepoFile(p);
+      createItem(key, p, isCollab ? "rw" : "ro", () => {
+        void (isCollab ? openCollabFile(p) : openRepoFile(p));
       }),
     );
   }
 
   for (const p of collabFiles) {
-    const key = `collab:${p}`;
+    const key = p;
     collabListEl.append(
       createItem(key, p, "rw", () => {
         void openCollabFile(p);
@@ -147,33 +127,52 @@ function renderLists() {
 async function refreshRepoList() {
   setStatus("加载仓库文件列表中…");
   try {
-    const data = await apiGetJson<ApiListResponse>("/api/repo/list");
+    const data = await fetchJson<ApiListResponse>("/api/repo/list");
     repoFiles = data.files;
     setStatus(`仓库文件：${repoFiles.length} 个`);
   } catch (err) {
     repoFiles = [];
-    setStatus(`仓库列表不可用：${String(err)}`);
+    setStatus(`仓库列表不可用：${errorMessage(err)}`);
   }
   renderLists();
 }
 
 async function refreshCollabList() {
   try {
-    const data = await apiGetJson<ApiListResponse>("/api/collab/list");
+    const data = await fetchJson<ApiListResponse>("/api/collab/list");
     collabFiles = data.files;
   } catch (err) {
     collabFiles = [];
-    setStatus(`协作列表不可用：${String(err)}`);
+    setStatus(`协作列表不可用：${errorMessage(err)}`);
   }
   renderLists();
 }
 
-function mountCodeMirror(docText: string, readOnly: boolean, extraExtensions: any[] = []) {
+async function registerCollabPath(relPath: string) {
+  await postJson<unknown>("/api/collab/create", { path: relPath });
+  await refreshCollabList();
+}
+
+function languageExtensionsForDocPath(filePath: string): any[] {
+  const p = filePath.toLowerCase();
+  if (p.endsWith(".md") || p.endsWith(".markdown") || p.endsWith(".mdx")) {
+    return [markdown()];
+  }
+  return [];
+}
+
+function mountCodeMirror(
+  docText: string,
+  readOnly: boolean,
+  filePath: string,
+  extraExtensions: any[] = [],
+) {
   editorEl.innerHTML = "";
   const state = EditorState.create({
     doc: docText,
     extensions: [
       basicSetup,
+      ...languageExtensionsForDocPath(filePath),
       ...(readOnly ? [EditorState.readOnly.of(true), EditorView.editable.of(false)] : []),
       ...extraExtensions,
     ],
@@ -185,34 +184,32 @@ function mountCodeMirror(docText: string, readOnly: boolean, extraExtensions: an
 async function openRepoFile(relPath: string) {
   const token = startNewSession();
   setHeader(relPath, "repo(ro)");
-  setActive(`repo:${relPath}`);
+  setActive(relPath);
   setStatus("读取文件中…");
 
-  const res = await fetch(`/api/repo/file?path=${encodeURIComponent(relPath)}`);
-  if (!res.ok) {
-    const text = await res.text();
-    if (isActiveSession(token)) {
-      setStatus(`读取失败：${text || res.status}`);
+  try {
+    const text = await fetchText(`/api/repo/file?path=${encodeURIComponent(relPath)}`);
+    if (!isActiveSession(token)) {
+      return;
     }
-    return;
+    const view = mountCodeMirror(text, true, relPath);
+    if (!isActiveSession(token)) {
+      view.destroy();
+      return;
+    }
+    currentSession = { dispose: () => view.destroy() };
+    setStatus("只读模式");
+  } catch (err) {
+    if (isActiveSession(token)) {
+      setStatus(`读取失败：${errorMessage(err)}`);
+    }
   }
-  const text = await res.text();
-  if (!isActiveSession(token)) {
-    return;
-  }
-  const view = mountCodeMirror(text, true);
-  if (!isActiveSession(token)) {
-    view.destroy();
-    return;
-  }
-  currentSession = { dispose: () => view.destroy() };
-  setStatus("只读模式");
 }
 
 async function openCollabFile(relPath: string) {
   const token = startNewSession();
   setHeader(relPath, "collab(rw)");
-  setActive(`collab:${relPath}`);
+  setActive(relPath);
   setStatus("连接协作会话中…");
 
   const doc = new LoroDoc();
@@ -222,47 +219,30 @@ async function openCollabFile(relPath: string) {
   wsUrl.searchParams.set("path", relPath);
   const ws = new WebSocket(wsUrl);
 
-  let ready = false;
   let view: EditorView | null = null;
   let unsubscribe: (() => void) | null = null;
+  let collab: ReturnType<typeof attachCollabWs> | null = null;
+  collab = attachCollabWs(ws, doc, {
+    onReady: () => {
+      if (!isActiveSession(token)) {
+        return;
+      }
+      view = mountCodeMirror("", false, relPath, [LoroExtensions(doc)]);
+      unsubscribe = doc.subscribeLocalUpdates((bytes) => {
+        collab?.sendUpdate(bytes);
+      });
+      setStatus("已连接（POC：加入即发全量快照）");
+    },
+  });
 
   currentSession = {
     dispose: () => {
       unsubscribe?.();
+      collab?.dispose();
       ws.close();
       view?.destroy();
     },
   };
-
-  ws.addEventListener("message", (ev) => {
-    if (typeof ev.data !== "string") {
-      return;
-    }
-    let msg: { type: string; data?: string } | null = null;
-    try {
-      msg = JSON.parse(ev.data) as { type: string; data?: string };
-    } catch {
-      return;
-    }
-    if (!msg || !isActiveSession(token)) {
-      return;
-    }
-    if (msg.type === "snapshot" && msg.data) {
-      doc.import(base64ToBytes(msg.data));
-      if (!ready) {
-        ready = true;
-        view = mountCodeMirror("", false, [LoroExtensions(doc)]);
-        unsubscribe = doc.subscribeLocalUpdates((bytes) => {
-          ws.send(JSON.stringify({ type: "update", data: bytesToBase64(bytes) }));
-        });
-        setStatus("已连接（POC：加入即发全量快照）");
-      }
-      return;
-    }
-    if (msg.type === "update" && msg.data) {
-      doc.import(base64ToBytes(msg.data));
-    }
-  });
 
   ws.addEventListener("open", () => {
     if (isActiveSession(token)) {
@@ -289,13 +269,28 @@ createCollabBtn.addEventListener("click", () => {
   }
   const p = raw.startsWith("collab/") ? raw : `collab/${raw}`;
   setStatus("创建协作文件中…");
-  void apiPostJson("/api/collab/create", { path: p })
+  void postJson<unknown>("/api/collab/create", { path: p })
     .then(() => refreshCollabList())
     .then(() => {
       newCollabNameInput.value = "";
       setStatus("创建成功");
     })
-    .catch((err) => setStatus(`创建失败：${String(err)}`));
+    .catch((err) => setStatus(`创建失败：${errorMessage(err)}`));
+});
+
+markAsCollabBtn.addEventListener("click", () => {
+  const p = headerPath;
+  if (!p || headerMode !== "repo") {
+    return;
+  }
+  markAsCollabBtn.disabled = true;
+  setStatus("标记协作文件中…");
+  void registerCollabPath(p)
+    .then(() => openCollabFile(p))
+    .catch((err) => setStatus(`标记失败：${errorMessage(err)}`))
+    .finally(() => {
+      markAsCollabBtn.disabled = false;
+    });
 });
 
 void (async () => {

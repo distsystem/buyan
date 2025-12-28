@@ -1,9 +1,10 @@
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
+use atomicwrites::{AtomicFile, OverwriteBehavior};
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::DefaultBodyLimit;
 use axum::extract::{Query, State};
@@ -14,7 +15,7 @@ use axum::{Json, Router};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
 use loro::{ExportMode, LoroDoc};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::process::Command;
 use tokio::sync::{broadcast, Mutex};
@@ -23,33 +24,45 @@ use tower_http::services::ServeDir;
 const MAX_TEXT_BYTES: u64 = 1_000_000;
 const MAX_JSON_BODY_BYTES: usize = 256_000;
 const WS_MAX_PAYLOAD_BYTES: usize = 2_000_000;
+const MAX_COLLAB_PATH_BYTES: usize = 512;
 
 type ApiResult<T> = Result<T, ApiError>;
 
-#[derive(Debug)]
-struct ApiError(StatusCode, String);
+#[derive(Debug, thiserror::Error)]
+enum ApiError {
+    #[error("{0}")]
+    BadRequest(String),
+    #[error("{0}")]
+    Internal(String),
+    #[error("{0}")]
+    PayloadTooLarge(String),
+}
 
 impl ApiError {
-    fn bad_request(msg: impl Into<String>) -> Self {
-        Self(StatusCode::BAD_REQUEST, msg.into())
+    fn status(&self) -> StatusCode {
+        match self {
+            Self::BadRequest(_) => StatusCode::BAD_REQUEST,
+            Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            Self::PayloadTooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
+        }
     }
 
-    fn conflict(msg: impl Into<String>) -> Self {
-        Self(StatusCode::CONFLICT, msg.into())
+    fn bad_request(msg: impl Into<String>) -> Self {
+        Self::BadRequest(msg.into())
     }
 
     fn internal(msg: impl Into<String>) -> Self {
-        Self(StatusCode::INTERNAL_SERVER_ERROR, msg.into())
+        Self::Internal(msg.into())
     }
 
     fn payload_too_large(msg: impl Into<String>) -> Self {
-        Self(StatusCode::PAYLOAD_TOO_LARGE, msg.into())
+        Self::PayloadTooLarge(msg.into())
     }
 }
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        (self.0, Json(json!({ "error": self.1 }))).into_response()
+        (self.status(), Json(json!({ "error": self.to_string() }))).into_response()
     }
 }
 
@@ -69,6 +82,12 @@ struct Room {
 struct InnerState {
     collab_files: BTreeSet<String>,
     rooms: HashMap<String, Room>,
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+struct CollabRegistry {
+    #[serde(default)]
+    files: BTreeSet<String>,
 }
 
 fn parse_relative_posix_path(input: &str) -> Result<String, String> {
@@ -106,63 +125,35 @@ fn parse_relative_posix_path(input: &str) -> Result<String, String> {
 
 fn validate_collab_path(input: &str) -> Result<String, String> {
     let p = parse_relative_posix_path(input)?;
-    if !p.starts_with("collab/") {
-        return Err("collab path must start with collab/".to_string());
+    if p.as_bytes().len() > MAX_COLLAB_PATH_BYTES {
+        return Err("path too long".to_string());
     }
-    let rest = &p["collab/".len()..];
-    if rest.is_empty() {
-        return Err("collab path is incomplete".to_string());
-    }
-    for seg in rest.split('/') {
-        if seg.is_empty() {
-            return Err("collab path contains empty segment".to_string());
-        }
-        if !seg
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-        {
-            return Err("collab path contains invalid characters".to_string());
-        }
+    if p.chars().any(|c| c.is_control()) {
+        return Err("path contains control characters".to_string());
     }
     Ok(p)
 }
 
-async fn read_collab_registry_file(path: &Path) -> Result<Vec<String>, String> {
+async fn read_collab_registry_file(path: &Path) -> Result<CollabRegistry, String> {
     match tokio::fs::read_to_string(path).await {
         Ok(raw) => {
-            let parsed: serde_json::Value =
-                serde_json::from_str(&raw).map_err(|e| e.to_string())?;
-            let Some(files) = parsed.get("files").and_then(|v| v.as_array()) else {
-                return Ok(Vec::new());
-            };
-            Ok(files
-                .iter()
-                .filter_map(|v| v.as_str().map(ToString::to_string))
-                .collect())
+            let parsed: CollabRegistry = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+            Ok(parsed)
         }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(CollabRegistry::default()),
         Err(err) => Err(err.to_string()),
     }
 }
 
-async fn write_collab_registry_file(path: &Path, files: &[String]) -> Result<(), String> {
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .map_or(0, |d| d.as_millis());
-    let tmp_path = PathBuf::from(format!(
-        "{}.tmp-{}-{}",
-        path.to_string_lossy(),
-        std::process::id(),
-        nonce
-    ));
-    let body =
-        serde_json::to_string_pretty(&json!({ "files": files })).map_err(|e| e.to_string())? + "\n";
-    tokio::fs::write(&tmp_path, body)
-        .await
-        .map_err(|e| e.to_string())?;
-    tokio::fs::rename(&tmp_path, path)
-        .await
+fn write_collab_registry_file(path: &Path, files: &BTreeSet<String>) -> Result<(), String> {
+    let body = serde_json::to_string_pretty(&CollabRegistry {
+        files: files.clone(),
+    })
+    .map_err(|e| e.to_string())?
+        + "\n";
+
+    let af = AtomicFile::new(path, OverwriteBehavior::AllowOverwrite);
+    af.write(|f| f.write_all(body.as_bytes()))
         .map_err(|e| e.to_string())
 }
 
@@ -223,10 +214,10 @@ impl AppState {
     }
 
     async fn load_registry(&self) -> Result<(), String> {
-        let files = read_collab_registry_file(&self.registry_path).await?;
+        let registry = read_collab_registry_file(&self.registry_path).await?;
         let mut inner = self.inner.lock().await;
         inner.collab_files.clear();
-        for p in files {
+        for p in registry.files {
             if let Ok(validated) = validate_collab_path(&p) {
                 inner.collab_files.insert(validated);
             }
@@ -234,9 +225,8 @@ impl AppState {
         Ok(())
     }
 
-    async fn persist_registry_locked(inner: &InnerState, path: &Path) -> Result<(), String> {
-        let files: Vec<String> = inner.collab_files.iter().cloned().collect();
-        write_collab_registry_file(path, &files).await
+    fn persist_registry_locked(inner: &InnerState, path: &Path) -> Result<(), String> {
+        write_collab_registry_file(path, &inner.collab_files)
     }
 
     async fn get_or_create_room(&self, rel_path: &str) -> Room {
@@ -319,12 +309,11 @@ async fn api_collab_create(
 ) -> ApiResult<Json<serde_json::Value>> {
     let collab_path = validate_collab_path(&body.path).map_err(ApiError::bad_request)?;
     let mut inner = state.inner.lock().await;
-    if inner.collab_files.contains(&collab_path) {
-        return Err(ApiError::conflict("already exists"));
-    }
-    inner.collab_files.insert(collab_path);
-    if let Err(err) = AppState::persist_registry_locked(&inner, &state.registry_path).await {
-        return Err(ApiError::bad_request(err));
+    let inserted = inner.collab_files.insert(collab_path);
+    if inserted {
+        if let Err(err) = AppState::persist_registry_locked(&inner, &state.registry_path) {
+            return Err(ApiError::bad_request(err));
+        }
     }
     Ok(Json(json!({ "ok": true })))
 }
@@ -371,13 +360,13 @@ async fn handle_ws(state: AppState, mut socket: WebSocket, raw_path: String) {
         let doc = doc.lock().await;
         doc.export(ExportMode::Snapshot).unwrap_or_default()
     };
+    let snapshot_b64 = BASE64.encode(snapshot);
     let _ = socket
         .send(Message::Text(
-            serde_json::json!({
-                "type": "snapshot",
-                "data": BASE64.encode(snapshot),
+            serde_json::to_string(&WsServerMessage::Snapshot {
+                data: &snapshot_b64,
             })
-            .to_string(),
+            .unwrap_or_default(),
         ))
         .await;
 
@@ -386,9 +375,8 @@ async fn handle_ws(state: AppState, mut socket: WebSocket, raw_path: String) {
             msg = socket.recv() => {
                 let Some(Ok(msg)) = msg else { break };
                 if let Message::Text(raw) = msg {
-                    let Some((ty, data)) = parse_ws_message(&raw) else { continue };
-                    if ty != "update" { continue; }
-                    let Some(data) = data else { continue; };
+                    let Ok(msg) = serde_json::from_str::<WsClientMessage>(&raw) else { continue };
+                    let WsClientMessage::Update { data } = msg else { continue };
                     let Ok(bytes) = BASE64.decode(data) else { continue; };
                     let ok = {
                         let doc = doc.lock().await;
@@ -406,14 +394,20 @@ async fn handle_ws(state: AppState, mut socket: WebSocket, raw_path: String) {
     }
 }
 
-fn parse_ws_message(raw: &str) -> Option<(String, Option<String>)> {
-    let obj: serde_json::Value = serde_json::from_str(raw).ok()?;
-    let ty = obj.get("type")?.as_str()?.to_string();
-    let data = obj
-        .get("data")
-        .and_then(|v| v.as_str())
-        .map(ToString::to_string);
-    Some((ty, data))
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type")]
+enum WsClientMessage {
+    #[serde(rename = "update")]
+    Update { data: String },
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "type")]
+enum WsServerMessage<'a> {
+    #[serde(rename = "snapshot")]
+    Snapshot { data: &'a str },
 }
 
 #[tokio::main]

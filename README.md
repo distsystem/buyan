@@ -1,10 +1,12 @@
 # Buyan（POC）
 
-一个极简网页：只读浏览本地 Git 仓库文件；对 `collab/` 下的“协作文件”用 **Loro + CodeMirror 6** 实时协作编辑。
+一个极简网页：只读浏览本地 Git 仓库文件；对 `collab.json` 里注册的“协作文件”用 **Loro + CodeMirror 6** 实时协作编辑。
 
 ## 运行
 
 前置：Rust（stable）、Node.js 22+、pnpm。
+
+> UI 样式：使用 Pico CSS（CDN）+ `public/app.css`（布局）。离线环境可把 Pico CSS 下载到本地并替换 `public/index.html` 里的 `<link>`。
 
 ```bash
 pnpm install
@@ -22,8 +24,8 @@ REPO_DIR=/abs/path/to/your/repo pnpm start
 
 ## 使用说明
 
-- 左侧 **Repo Files**：来自 `git -C $REPO_DIR ls-files`，点击后只读打开。
-- 左侧 **Collab Files**：来自 `collab.json`；点击后进入协作编辑。
+- 左侧 **Repo Files**：来自 `git -C $REPO_DIR ls-files`，默认只读打开；可在只读视图点击“标记为协作”切换为协作编辑。
+- 左侧 **Collab Files**：来自 `collab.json`；点击后进入协作编辑（仅内存态，不写回仓库）。
 - “创建”协作文件：输入文件名（会自动补全 `collab/` 前缀），服务端只做注册，不会写入仓库。
 
 ## 接口
@@ -32,7 +34,7 @@ REPO_DIR=/abs/path/to/your/repo pnpm start
 - `GET /api/repo/file?path=...` -> 文本内容（最大 1MB）
 - `GET /api/collab/list` -> `{ files: string[] }`
 - `POST /api/collab/create { path }` -> `{ ok: true }`
-- `WS /ws?path=collab/...`：加入即下发全量 `snapshot`，随后广播 `update`
+- `WS /ws?path=...`：加入即下发全量 `snapshot`，随后广播 `update`（仅允许已注册的协作路径）
 
 ## 限制与取舍
 
