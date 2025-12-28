@@ -5,6 +5,7 @@
   "scripts": {
     "build:client": "esbuild public/app.ts --bundle --format=esm --sourcemap --outfile=public/app.js --loader:.wasm=binary",
     "build": "pnpm build:client",
+    "smoke": "tsx scripts/smoke.ts",
     "start": "pnpm build:client && tsx server.ts",
     "typecheck": "tsc --noEmit"
   },
