@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build:client": "esbuild public/app.ts --bundle --format=esm --sourcemap --outfile=public/app.js --loader:.wasm=binary",
+    "build:client": "esbuild public/app.tsx --bundle --format=esm --sourcemap --outfile=public/app.js --loader:.wasm=binary --jsx=automatic",
     "build": "pnpm build:client",
     "smoke": "tsx scripts/smoke.ts",
     "start": "pnpm build:client && cargo run",
@@ -15,10 +15,14 @@
     "@codemirror/view": "^6.39.7",
     "codemirror": "^6.0.2",
     "loro-codemirror": "^0.3.3",
-    "loro-crdt": "^1.10.3"
+    "loro-crdt": "^1.10.3",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
     "esbuild": "^0.25.0",
     "tsx": "^4.19.2",
     "typescript": "^5.7.2"

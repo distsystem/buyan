@@ -1,6 +1,6 @@
 {
   "files": [
     "collab/README.md",
-    "public/app.ts"
+    "public/app.tsx"
   ]
 }

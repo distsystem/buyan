@@ -2,6 +2,7 @@
   "compilerOptions": {
     "target": "ES2022",
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "jsx": "react-jsx",
     "module": "ESNext",
     "moduleResolution": "Bundler",
     "strict": true,
@@ -9,5 +10,5 @@
     "noEmit": true,
     "types": ["node"]
   },
-  "include": ["public/**/*.ts", "scripts/**/*.ts", "shared/**/*.ts"]
+  "include": ["public/**/*.ts", "public/**/*.tsx", "scripts/**/*.ts", "shared/**/*.ts"]
 }

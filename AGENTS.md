@@ -3,7 +3,7 @@
 ## Project Structure & Module Organization
 
 - `src/main.rs`: Rust HTTP + WebSocket server (repo browsing + collab sync).
-- `public/`: browser client (`app.ts`, `index.html`). Generated bundles like `public/app.js` are build outputs and should not be committed.
+- `public/`: browser client (`app.tsx`, `index.html`). Generated bundles like `public/app.js` are build outputs and should not be committed.
 - `scripts/`: developer utilities (for example `scripts/smoke.ts`).
 - `collab.json`: registry of collaborative document paths (metadata only; document contents are in-memory).
 
@@ -11,7 +11,7 @@
 
 - `pnpm install`: install dependencies.
 - `REPO_DIR=/abs/path/to/your/repo pnpm start`: build the client and run the server (default: `http://localhost:8787`, override with `PORT`).
-- `pnpm build`: bundle `public/app.ts` via esbuild.
+- `pnpm build`: bundle `public/app.tsx` via esbuild.
 - `pnpm typecheck`: run strict TypeScript type checking (`tsc --noEmit`).
 - `pnpm smoke`: start a temporary server and validate basic REST + WebSocket sync.
 
