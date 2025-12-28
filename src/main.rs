@@ -125,7 +125,7 @@ fn parse_relative_posix_path(input: &str) -> Result<String, String> {
 
 fn validate_collab_path(input: &str) -> Result<String, String> {
     let p = parse_relative_posix_path(input)?;
-    if p.as_bytes().len() > MAX_COLLAB_PATH_BYTES {
+    if p.len() > MAX_COLLAB_PATH_BYTES {
         return Err("path too long".to_string());
     }
     if p.chars().any(|c| c.is_control()) {
@@ -167,24 +167,15 @@ async fn git_ls_files(repo_dir: &Path) -> Result<Vec<String>, String> {
         .map_err(|e| e.to_string())?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
-        return Err(format!("git ls-files failed: {stderr}").trim().to_string());
+        return Err(format!("git ls-files failed: {}", stderr.trim()));
     }
     let stdout = String::from_utf8_lossy(&out.stdout);
-    Ok(stdout
-        .lines()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
-        .collect())
+    Ok(stdout.lines().filter(|s| !s.is_empty()).map(Into::into).collect())
 }
 
 async fn read_repo_text_file(repo_dir: &Path, rel_path: &str) -> ApiResult<String> {
     let safe = parse_relative_posix_path(rel_path).map_err(ApiError::bad_request)?;
     let abs_path = repo_dir.join(&safe);
-    if abs_path.strip_prefix(repo_dir).is_err() {
-        return Err(ApiError::bad_request("path escapes repo"));
-    }
-
     let st = tokio::fs::metadata(&abs_path)
         .await
         .map_err(|e| ApiError::bad_request(e.to_string()))?;
@@ -378,11 +369,10 @@ async fn handle_ws(state: AppState, mut socket: WebSocket, raw_path: String) {
                     let Ok(msg) = serde_json::from_str::<WsClientMessage>(&raw) else { continue };
                     let WsClientMessage::Update { data } = msg else { continue };
                     let Ok(bytes) = BASE64.decode(data) else { continue; };
-                    let ok = {
+                    {
                         let doc = doc.lock().await;
-                        doc.import(&bytes).is_ok()
-                    };
-                    if !ok { continue; }
+                        if doc.import(&bytes).is_err() { continue; }
+                    }
                     let _ = room.tx.send(raw);
                 }
             }

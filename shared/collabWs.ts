@@ -6,24 +6,19 @@ export type CollabWsMessage =
   | { type: "snapshot"; data: string }
   | { type: "update"; data: string };
 
+function isCollabWsMessage(obj: unknown): obj is CollabWsMessage {
+  if (!obj || typeof obj !== "object") return false;
+  const { type, data } = obj as Record<string, unknown>;
+  return (type === "snapshot" || type === "update") && typeof data === "string";
+}
+
 export function parseCollabWsMessage(raw: string): CollabWsMessage | null {
-  let obj: unknown;
   try {
-    obj = JSON.parse(raw);
+    const obj = JSON.parse(raw);
+    return isCollabWsMessage(obj) ? obj : null;
   } catch {
     return null;
   }
-  if (!obj || typeof obj !== "object") {
-    return null;
-  }
-  const { type, data } = obj as { type?: unknown; data?: unknown };
-  if (type === "snapshot" && typeof data === "string") {
-    return { type, data };
-  }
-  if (type === "update" && typeof data === "string") {
-    return { type, data };
-  }
-  return null;
 }
 
 export type CollabWsClient = {
@@ -44,48 +39,30 @@ export function attachCollabWs(
     rejectReady = reject;
   });
 
-  let timer: ReturnType<typeof setTimeout> | null = null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   if (options.timeoutMs != null) {
-    timer = setTimeout(() => {
-      rejectReady?.(new Error("ws: timeout waiting for snapshot"));
-    }, options.timeoutMs);
+    timer = setTimeout(() => rejectReady?.(new Error("ws: timeout waiting for snapshot")), options.timeoutMs);
   }
-
-  const clearTimer = () => {
-    if (timer == null) {
-      return;
-    }
-    clearTimeout(timer);
-    timer = null;
-  };
 
   let isReady = false;
   const onMessage = (ev: MessageEvent) => {
-    if (typeof ev.data !== "string") {
-      return;
-    }
+    if (typeof ev.data !== "string") return;
     const msg = parseCollabWsMessage(ev.data);
-    if (!msg) {
-      return;
-    }
-    if (msg.type === "snapshot") {
-      doc.import(base64ToBytes(msg.data));
-      if (!isReady) {
-        isReady = true;
-        clearTimer();
-        options.onReady?.();
-        resolveReady?.();
-      }
-      return;
-    }
-    if (msg.type === "update") {
-      doc.import(base64ToBytes(msg.data));
+    if (!msg) return;
+
+    doc.import(base64ToBytes(msg.data));
+
+    if (msg.type === "snapshot" && !isReady) {
+      isReady = true;
+      clearTimeout(timer);
+      options.onReady?.();
+      resolveReady?.();
     }
   };
 
   const onError = () => {
     if (!isReady) {
-      clearTimer();
+      clearTimeout(timer);
       rejectReady?.(new Error("ws: error"));
     }
   };
@@ -96,7 +73,7 @@ export function attachCollabWs(
   return {
     ready,
     dispose: () => {
-      clearTimer();
+      clearTimeout(timer);
       ws.removeEventListener("message", onMessage);
       ws.removeEventListener("error", onError);
     },

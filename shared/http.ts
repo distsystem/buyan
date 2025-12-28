@@ -1,11 +1,5 @@
-function mergeHeaders(base: HeadersInit | undefined, extra: HeadersInit | undefined): HeadersInit | undefined {
-  if (!base) {
-    return extra;
-  }
-  if (!extra) {
-    return base;
-  }
-  return { ...Object.fromEntries(new Headers(base)), ...Object.fromEntries(new Headers(extra)) };
+function mergeHeaders(base: Record<string, string>, extra: HeadersInit | undefined): HeadersInit {
+  return extra ? { ...base, ...Object.fromEntries(new Headers(extra)) } : base;
 }
 
 export async function fetchText(url: string, init: RequestInit = {}): Promise<string> {

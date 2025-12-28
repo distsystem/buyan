@@ -130,9 +130,7 @@ function RepoTree(props: RepoTreeProps) {
           return null;
         }
         const childPath = dirPath ? `${dirPath}/${name}` : name;
-        const isOpen = Object.prototype.hasOwnProperty.call(openState, childPath)
-          ? openState[childPath]
-          : filterActive;
+        const isOpen = openState[childPath] ?? filterActive;
         return (
           <Fragment key={childPath}>
             <ListItem
