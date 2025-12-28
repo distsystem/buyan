@@ -4,14 +4,21 @@
 
 ## 运行
 
-前置：Node.js 22+、pnpm。
+前置：Rust（stable）、Node.js 22+、pnpm。
 
 ```bash
 pnpm install
-REPO_DIR=/abs/path/to/your/repo pnpm start
+pnpm build
+REPO_DIR=/abs/path/to/your/repo cargo run
 ```
 
 打开：`http://localhost:8787`（可用 `PORT` 修改端口）。
+
+也可以用一条命令（会先构建前端再启动后端）：
+
+```bash
+REPO_DIR=/abs/path/to/your/repo pnpm start
+```
 
 ## 使用说明
 
@@ -32,4 +39,3 @@ REPO_DIR=/abs/path/to/your/repo pnpm start
 - 不做持久化：协作文档只存在内存，服务重启会丢编辑内容（但协作文件“列表”会写入 `collab.json`）。
 - 不做 presence/光标、多语言高亮、文件树等功能。
 - 新连接直接下发全量快照（POC 简化）。
-

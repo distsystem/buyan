@@ -2,7 +2,7 @@
 
 * 目标：一个网页能打开仓库只读文件；对“协作文件”用 Loro + CodeMirror 6 实时协作；协作文件是**可列出的多个**，用一个 `collab_files: string[]` 表示。
 * 前端：单页 `public/index.html + public/app.ts`（原生 DOM，不用 React）。
-* 后端：单进程 `server.ts`（Node + ws + 静态文件服务）。
+* 后端：单进程 `src/main.rs`（Rust + axum + 静态文件服务）。
 * 仓库：假设已经在本机有一个工作目录 `REPO_DIR`（POC 不做 git sync / webhooks）。
 * 持久化：**先不做**（重启丢数据）。需要的话再加“每个 doc 一份快照文件”，也能控制在 +100 行以内。
 
@@ -85,7 +85,7 @@
 
 ## 代码量预算（确保 ≤1000 行）
 
-* `server.ts`：~550 行
+* `src/main.rs`：~300 行
 
   * 静态文件服务 + 2 个 repo API + 2 个 collab API + ws rooms + doc map + 安全校验
 * `public/app.ts`：~320 行
@@ -112,4 +112,3 @@
 * 超大文件应 413 或提示
 
 ---
-

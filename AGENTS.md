@@ -2,7 +2,7 @@
 
 ## Project Structure & Module Organization
 
-- `server.ts`: Node.js HTTP + WebSocket server (repo browsing + collab sync).
+- `src/main.rs`: Rust HTTP + WebSocket server (repo browsing + collab sync).
 - `public/`: browser client (`app.ts`, `index.html`). Generated bundles like `public/app.js` are build outputs and should not be committed.
 - `scripts/`: developer utilities (for example `scripts/smoke.ts`).
 - `collab.json`: registry of collaborative document paths (metadata only; document contents are in-memory).
@@ -33,4 +33,3 @@
 - Commits: English Conventional Commits (seen in history), e.g. `feat: ...`, `fix: ...`, `test: ...`, `chore: ...`.
 - PRs: include a brief summary, how to test locally, and a screenshot/GIF for UI changes.
 - Security note: the server reads from `REPO_DIR` and may bind to `0.0.0.0`; run only in a trusted environment.
-

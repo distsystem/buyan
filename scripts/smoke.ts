@@ -3,10 +3,23 @@ import * as fs from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { LoroDoc } from "loro-crdt";
-import { WebSocket } from "ws";
 
 function pickPort(): number {
   return Math.floor(20_000 + Math.random() * 20_000);
+}
+
+async function run(cmd: string, args: string[], env: NodeJS.ProcessEnv): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    const child = spawn(cmd, args, { stdio: "inherit", env });
+    child.on("error", reject);
+    child.on("exit", (code) => {
+      if (code === 0) {
+        resolve();
+        return;
+      }
+      reject(new Error(`${cmd} exited with code ${code}`));
+    });
+  });
 }
 
 async function fetchJson(url: string, init?: RequestInit): Promise<unknown> {
@@ -44,13 +57,16 @@ async function connectWs(wsUrl: string): Promise<WsClient> {
 
     const timer = setTimeout(() => reject(new Error("ws: timeout waiting for snapshot")), 2_000);
 
-    ws.on("error", (err) => {
+    ws.addEventListener("error", () => {
       clearTimeout(timer);
-      reject(err);
+      reject(new Error("ws: error"));
     });
 
-    ws.on("message", (data) => {
-      const raw = typeof data === "string" ? data : data.toString("utf8");
+    ws.addEventListener("message", (ev) => {
+      if (typeof ev.data !== "string") {
+        return;
+      }
+      const raw = ev.data;
       const msg = JSON.parse(raw) as { type: string; data?: string };
       if (msg.type === "snapshot" && msg.data) {
         doc.import(Buffer.from(msg.data, "base64"));
@@ -70,14 +86,15 @@ async function main() {
   const baseUrl = `http://localhost:${port}`;
   const originalRegistry = await fs.readFile("collab.json", "utf8").catch(() => null);
 
-  const server = spawn("pnpm", ["exec", "tsx", "server.ts"], {
-    stdio: "inherit",
-    env: {
-      ...process.env,
-      PORT: String(port),
-      REPO_DIR: process.env.REPO_DIR ?? process.cwd(),
-    },
-  });
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    PORT: String(port),
+    REPO_DIR: process.env.REPO_DIR ?? process.cwd(),
+  };
+
+  await run("cargo", ["build"], env);
+  const exe = process.platform === "win32" ? "buyan.exe" : "buyan";
+  const server = spawn(`target/debug/${exe}`, { stdio: "inherit", env });
 
   let isDone = false;
   const cleanup = async () => {

@@ -7,5 +7,6 @@ public/*.data
 public/*.data.map
 public/*.bin
 public/*.bin.map
+target/
 .DS_Store
 *.log
