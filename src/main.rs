@@ -12,17 +12,49 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use axum_embed::ServeEmbed;
+use clap::Parser;
 use loro::{ExportMode, LoroDoc};
+use rust_embed::RustEmbed;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::process::Command;
 use tokio::sync::{broadcast, Mutex};
-use tower_http::services::ServeDir;
 
 const MAX_TEXT_BYTES: u64 = 1_000_000;
 const MAX_JSON_BODY_BYTES: usize = 256_000;
 const WS_MAX_PAYLOAD_BYTES: usize = 2_000_000;
 const MAX_COLLAB_PATH_BYTES: usize = 512;
+
+#[derive(RustEmbed, Clone)]
+#[folder = "public/"]
+#[exclude = "*.map"]
+struct Assets;
+
+/// Buyan - Collaborative editing server
+#[derive(Parser, Debug)]
+#[command(name = "buyan", version, about)]
+struct Args {
+    /// Repository directory to serve
+    #[arg(default_value = ".")]
+    directory: PathBuf,
+
+    /// Port to listen on
+    #[arg(short, long, default_value_t = 8787)]
+    port: u16,
+
+    /// Address to bind to
+    #[arg(short, long, default_value = "0.0.0.0")]
+    bind: String,
+
+    /// Path to collab registry file
+    #[arg(short, long)]
+    registry: Option<PathBuf>,
+
+    /// Run without repository (collab-only mode)
+    #[arg(long)]
+    no_repo: bool,
+}
 
 type ApiResult<T> = Result<T, ApiError>;
 
@@ -383,24 +415,36 @@ struct WsMessage {
 
 #[tokio::main]
 async fn main() {
-    let repo_dir = std::env::var_os("REPO_DIR").map(PathBuf::from).map(|p| {
-        if p.is_absolute() {
-            p
+    let args = Args::parse();
+
+    let repo_dir = if args.no_repo {
+        None
+    } else {
+        let path = if args.directory.is_absolute() {
+            args.directory.clone()
         } else {
             std::env::current_dir()
                 .unwrap_or_else(|_| PathBuf::from("."))
-                .join(p)
-        }
+                .join(&args.directory)
+        };
+        Some(path)
+    };
+
+    let registry_path = args.registry.unwrap_or_else(|| {
+        repo_dir
+            .as_ref()
+            .map(|d| d.join("collab.json"))
+            .unwrap_or_else(|| PathBuf::from("./collab.json"))
     });
-    let registry_path = std::env::current_dir()
-        .unwrap_or_else(|_| PathBuf::from("."))
-        .join("collab.json");
+
     let state = AppState::new(repo_dir, registry_path);
 
     if let Err(err) = state.load_registry().await {
         eprintln!("Failed to load collab registry: {err}");
         std::process::exit(1);
     }
+
+    let serve_assets = ServeEmbed::<Assets>::new();
 
     let app = Router::new()
         .route("/api/repo/list", get(api_repo_list))
@@ -411,17 +455,16 @@ async fn main() {
             post(api_collab_create).layer(DefaultBodyLimit::max(MAX_JSON_BODY_BYTES)),
         )
         .route("/ws", get(ws_route))
-        .fallback_service(ServeDir::new("public").append_index_html_on_directories(true))
+        .fallback_service(serve_assets)
         .with_state(state.clone());
 
-    let port = std::env::var("PORT")
-        .ok()
-        .and_then(|v| v.parse::<u16>().ok())
-        .unwrap_or(8787);
-
-    let listener = tokio::net::TcpListener::bind(("0.0.0.0", port))
+    let addr = format!("{}:{}", args.bind, args.port);
+    let listener = tokio::net::TcpListener::bind(&addr)
         .await
-        .unwrap();
-    println!("Listening on http://localhost:{port}");
+        .unwrap_or_else(|e| {
+            eprintln!("Failed to bind to {}: {}", addr, e);
+            std::process::exit(1);
+        });
+    println!("Buyan listening on http://{}", addr);
     axum::serve(listener, app).await.unwrap();
 }
